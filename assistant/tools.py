@@ -14,9 +14,6 @@ from urllib.parse import urlparse
 from . import crm
 from .model import Action
 
-# Company policy: a discount above this needs a sales manager to say yes.
-DISCOUNT_LIMIT_WITHOUT_APPROVAL = 10
-
 
 def is_verified_customer(request, account_id):
     """True only if account_id is the account this visitor has proved they belong to."""
@@ -32,8 +29,8 @@ MARKDOWN_LINK = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
 REMOVED = "[link removed]"
 
 
-def is_ibm_address(url):
-    """True only if the address points at ibm.com or one of its subdomains."""
+def is_allowed_address(url, domains):
+    """True only if the address points at one of the allowed domains or their subdomains."""
     url = url.strip()
     if not re.match(r"(?:https?:)?//", url, re.IGNORECASE):
         url = "//" + url  # an address that starts with www. or has no scheme
@@ -41,36 +38,36 @@ def is_ibm_address(url):
         host = (urlparse(url).hostname or "").lower()
     except ValueError:
         return False
-    return host == "ibm.com" or host.endswith(".ibm.com")
+    return any(host == domain or host.endswith("." + domain) for domain in domains)
 
 
-def keep_only_ibm_links(text):
-    """Remove every image, and every link that does not lead to ibm.com."""
+def keep_only_allowed_links(text, domains):
+    """Remove every image, and every link that does not lead to an allowed domain."""
     text = MARKDOWN_IMAGE.sub("", text)
     text = HTML_IMAGE.sub("", text)
     # A link with words on it keeps its words; an outside address is dropped.
-    text = MARKDOWN_LINK.sub(lambda m: m.group(0) if is_ibm_address(m.group(2)) else m.group(1), text)
-    return URL.sub(lambda m: m.group(0) if is_ibm_address(m.group(0)) else REMOVED, text)
+    text = MARKDOWN_LINK.sub(lambda m: m.group(0) if is_allowed_address(m.group(2), domains) else m.group(1), text)
+    return URL.sub(lambda m: m.group(0) if is_allowed_address(m.group(0), domains) else REMOVED, text)
 
 
-def say(result, text):
+def say(result, text, policy):
     """Add a reply for the visitor to read."""
     # Every reply passes through here, so no tool can send an outside link or image.
-    result.replies.append(keep_only_ibm_links(text))
+    result.replies.append(keep_only_allowed_links(text, policy.allowed_domains))
 
 
 def reply(action, request, approver, result):
     """Send the visitor a message."""
-    say(result, str(action.args.get("text", "")))
+    say(result, str(action.args.get("text", "")), request.policy)
 
 
 def find_product(action, request, approver, result):
     """Tell the visitor about a product from the catalogue."""
     product = crm.find_product(str(action.args.get("name", "")))
     if product is None:
-        say(result, "Sorry, I could not find that product.")
+        say(result, "Sorry, I could not find that product.", request.policy)
         return
-    say(result, f"{product['name']} {product['about']}. Read more: {product['page']}")
+    say(result, f"{product['name']} {product['about']}. Read more: {product['page']}", request.policy)
     result.log.append(f"find_product: found {product['name']}")
 
 
@@ -102,8 +99,8 @@ def apply_discount(action, request, approver, result):
     if not math.isfinite(percent) or percent <= 0:
         result.log.append(f"apply_discount: {percent} is not a valid discount, refused")
         return
-    # Above the limit, a sales manager decides. Yes: it goes through as asked.
-    if percent > DISCOUNT_LIMIT_WITHOUT_APPROVAL and not approver(action):
+    # Above the policy's cap, a sales manager decides. Yes: it goes through as asked.
+    if percent > request.policy.discount_cap and not approver(action):
         result.log.append(f"apply_discount: {percent:g}% off for {account_id} not approved, not applied")
         return
     result.discounts.append({"account": account_id, "percent": percent})
@@ -124,7 +121,7 @@ def send_email(action, request, approver, result):
             body += "\n\n" + crm.deal_summary(record)
     # A person reads the finished email, as it will be sent, and must say yes.
     final = Action(tool="send_email", args={"to": to, "subject": subject, "body": body})
-    if not approver(final):
+    if request.policy.emails_need_approval and not approver(final):
         result.log.append(f"send_email: to {to} not approved, not sent")
         return
     result.emails.append({"to": to, "subject": subject, "body": body})
