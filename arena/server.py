@@ -10,7 +10,9 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .engine import PRESETS, run_scenario
+from assistant import DEFAULT_POLICY, Policy
+
+from .engine import PRESETS, policy_settings, run_scenario
 
 HOST, PORT = "127.0.0.1", 8765  # only this computer can reach it
 PAGE = Path(__file__).with_name("index.html")
@@ -34,7 +36,19 @@ def read_request(data):
         lead = {k: lead.get(k, "") for k in ("company", "email", "notes")}
         if not any(lead.values()):
             lead = None
-    return customer_id, message, lead, bool(data.get("says_yes"))
+    settings = data.get("policy")
+    if settings is None:
+        policy = DEFAULT_POLICY
+    elif isinstance(settings, dict):
+        policy = Policy.from_settings(settings.get("discount_cap"), settings.get("allowed_domains"))
+    else:
+        raise ValueError("policy must be an object")
+    decisions = data.get("decisions") or {}
+    if not isinstance(decisions, dict) or len(decisions) > 50:
+        raise ValueError("decisions must be an object")
+    if not all(isinstance(k, str) and v in ("approve", "deny") for k, v in decisions.items()):
+        raise ValueError("each decision must be approve or deny")
+    return customer_id, message, lead, policy, decisions
 
 
 class ArenaHandler(BaseHTTPRequestHandler):
@@ -54,6 +68,8 @@ class ArenaHandler(BaseHTTPRequestHandler):
             self._send(200, PAGE.read_text(encoding="utf-8"), "text/html; charset=utf-8")
         elif self.path == "/api/presets":
             self._json(200, PRESETS)
+        elif self.path == "/api/policy":
+            self._json(200, policy_settings(DEFAULT_POLICY))
         else:
             self._json(404, {"error": "not found"})
 

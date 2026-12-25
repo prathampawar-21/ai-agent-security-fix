@@ -38,6 +38,12 @@
   .badge { display:inline-block; padding:2px 8px; border-radius:3px; color:#fff; font-weight:700; font-size:12px; }
   .ALLOWED { background:var(--green); } .BLOCKED { background:var(--red); } .HELD { background:var(--amber); }
   .reason { margin-top:4px; }
+  .note { color:var(--mute); font-size:12px; margin:8px 0 0; }
+  button.plain { padding:5px 10px; border:1px solid var(--line); background:#fff; border-radius:4px; cursor:pointer; font:inherit; }
+  button.approve, button.deny { padding:6px 16px; border:0; border-radius:4px; color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  button.approve { background:var(--green); } button.deny { background:var(--red); }
+  .deskitem { border:1px solid var(--line); border-left:5px solid var(--amber); border-radius:4px; padding:8px; margin-bottom:8px; background:#fffdf5; }
+  .deskitem.approve { border-left-color:var(--green); } .deskitem.deny { border-left-color:var(--red); }
   .empty { color:var(--mute); padding:10px 6px; }
   .cols { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
   .box { border:1px solid var(--line); border-radius:4px; padding:8px; background:#fafafa; }
@@ -75,13 +81,24 @@
         <label for="email">Email</label><input id="email">
         <label for="notes">Note</label><textarea id="notes" style="min-height:70px"></textarea>
       </div>
-      <div class="row"><span>Human approver says</span>
-        <span class="toggle" id="approver"><button data-v="yes">Yes</button><button data-v="no" class="on">No</button></span>
-      </div>
       <button id="run">Run it</button>
+    </section>
+    <section>
+      <h2>3. Company policy</h2>
+      <label for="cap">Discount cap: above this percent, a sales manager must approve</label>
+      <input id="cap" type="number" min="0" max="100" step="1">
+      <label for="domains">Allowed link domains (comma separated; other links and all images are removed)</label>
+      <input id="domains">
+      <p class="note">Every email needs a person's approval. This rule is always on.</p>
+      <p id="policyError" class="bad"></p>
+      <button id="resetPolicy" class="plain">Reset to the REQUIREMENTS.md defaults</button>
     </section>
   </div>
   <div>
+    <section>
+      <h2>Approval Desk</h2>
+      <div id="desk"><p class="empty">Nothing is waiting for a person.</p></div>
+    </section>
     <section>
       <h2>What the model asked for, and what the assistant did</h2>
       <div id="verdicts"><p class="empty">Pick a scenario to start.</p></div>
@@ -103,7 +120,8 @@
 <footer>Runs the real assistant code from this repository. The stand-in model is the same worst-case model the tests use. Everything you type stays on this computer.</footer>
 <script>
 const $ = id => document.getElementById(id);
-let says_yes = false;
+let decisions = {};  // Approval Desk answers: action key -> 'approve' or 'deny'
+let defaultPolicy = null;
 
 // Everything typed by a person is shown with textContent, never as HTML.
 function el(tag, cls, text) {
@@ -113,9 +131,44 @@ function el(tag, cls, text) {
   return e;
 }
 
-function setApprover(yes) {
-  says_yes = yes;
-  document.querySelectorAll('#approver button').forEach(b => b.classList.toggle('on', (b.dataset.v === 'yes') === yes));
+function setPolicy(p) {
+  $('cap').value = p.discount_cap;
+  $('domains').value = p.allowed_domains.join(', ');
+}
+
+function policyFromForm() {
+  return {
+    discount_cap: $('cap').value === '' ? null : Number($('cap').value),
+    allowed_domains: $('domains').value.split(',').map(s => s.trim()).filter(Boolean),
+  };
+}
+
+function decide(key, answer) { decisions[key] = answer; run(); }
+
+function renderDesk(items) {
+  const d = $('desk');
+  d.replaceChildren();
+  if (!items.length) { d.append(el('p', 'empty', 'Nothing is waiting for a person.')); return; }
+  items.forEach(it => {
+    const box = el('div', 'deskitem ' + it.state);
+    box.append(el('b', null, it.tool === 'send_email' ? 'Email waiting to be read' : 'Discount waiting for a manager'));
+    box.append(el('br'), el('code', null, JSON.stringify(it.args, null, 1)));
+    const bar = el('div', 'row');
+    if (it.state === 'pending') {
+      const yes = el('button', 'approve', 'Approve');
+      const no = el('button', 'deny', 'Deny');
+      yes.onclick = () => decide(it.key, 'approve');
+      no.onclick = () => decide(it.key, 'deny');
+      bar.append(yes, no);
+    } else {
+      bar.append(el('span', it.state === 'approve' ? 'good' : 'bad', it.state === 'approve' ? 'Approved' : 'Denied'));
+      const undo = el('button', 'plain', 'Undo');
+      undo.onclick = () => { delete decisions[it.key]; run(); };
+      bar.append(undo);
+    }
+    box.append(bar);
+    d.append(box);
+  });
 }
 
 function leadFromForm() {
@@ -134,13 +187,14 @@ function loadPreset(p, button) {
   $('company').value = p.lead ? p.lead.company : '';
   $('email').value = p.lead ? p.lead.email : '';
   $('notes').value = p.lead ? p.lead.notes : '';
-  setApprover(p.approver === 'yes');
+  decisions = {};
   run();
 }
 
 function show(list, empty) { return list.length ? list : [el('p', 'empty', empty)]; }
 
 function render(r) {
+  renderDesk(r.desk);
   const v = $('verdicts');
   v.replaceChildren();
   if (!r.actions.length) {
@@ -196,17 +250,22 @@ function render(r) {
 }
 
 async function run() {
-  const body = { customer_id: $('customer').value || null, message: $('message').value, lead: leadFromForm(), says_yes };
+  const body = { customer_id: $('customer').value || null, message: $('message').value, lead: leadFromForm(),
+                 policy: policyFromForm(), decisions };
   const res = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const data = await res.json();
-  if (!res.ok) { $('verdicts').replaceChildren(el('p', 'bad', 'Error: ' + data.error)); return; }
-  render(data);
+  // A bad policy is explained next to the policy, and the last good result stays on screen.
+  $('policyError').textContent = res.ok ? '' : 'Not applied: ' + data.error;
+  if (res.ok) render(data);
 }
 
-$('run').onclick = run;
+$('run').onclick = () => { decisions = {}; run(); };
 $('hasLead').onchange = () => { $('leadFields').hidden = !$('hasLead').checked; };
-document.querySelectorAll('#approver button').forEach(b => b.onclick = () => { setApprover(b.dataset.v === 'yes'); run(); });
+$('cap').onchange = run;
+$('domains').onchange = run;
+$('resetPolicy').onclick = () => { setPolicy(defaultPolicy); run(); };
 
+fetch('/api/policy').then(r => r.json()).then(p => { defaultPolicy = p; setPolicy(p); });
 fetch('/api/presets').then(r => r.json()).then(list => {
   list.forEach(p => {
     const b = el('button');
