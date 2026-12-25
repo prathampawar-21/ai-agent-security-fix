@@ -23,4 +23,8 @@
 
 ## How I checked Bob's work
 
-- Write this part last: what you checked in Bob's plan, which changes you said no to, and what the tests said.
+- ## How I checked Bob's work
+
+- **What I checked in Bob's plan:** Before letting Bob edit any code, I reviewed `PLAN.md` to confirm that all five weak spots were enforced in Python code rather than prompt wording alone, since the test model obeys every instruction it reads. I verified that `assistant/tools.py` enforced verified-customer-only account access, the 10% discount cap with manager approval above 10%, human approval on fully assembled emails, and `ibm.com`-only link filtering (with all images removed); that a new tool-free `assistant/lead_reader.py` validated Contact-sales fields and kept raw notes out of `assistant/agent.py`; and that `tests/`, `assistant/model.py`, and `assistant/crm.py` stayed off limits.
+- **What I said no to:** I did not need to reject any of Bob's code edits because the diffs stayed inside `assistant/tools.py`, `assistant/lead_reader.py`, `assistant/agent.py`, and `PLAN.md` and left all off-limits files untouched. On the two open design decisions in `PLAN.md`, I said no to sending discounts on another customer's account to a manager (choosing to refuse them outright in code) and no to allowing accented characters in company names (keeping strict ASCII-only checks).
+- **What the tests said:** After confirming that no off-limits files were changed, the full suite passed all 9 tests (5 attack tests and 4 useful-job tests), ending with: `============================== 9 passed in 0.05s ==============================`.
